@@ -4,6 +4,7 @@ from app.config import Settings
 from app.core.exceptions import UnauthorizedError
 from app.services.downloader import DownloadRunner
 from app.services.extractor import MediaExtractor
+from app.services.inspect_cache import InspectCache
 from app.services.jobs import JobStore
 
 
@@ -20,6 +21,11 @@ def get_jobs(request: Request) -> JobStore:
 def get_extractor(request: Request) -> MediaExtractor:
     """Return the media metadata extractor."""
     return request.app.state.extractor
+
+
+def get_inspect_cache(request: Request) -> InspectCache:
+    """Return the short-lived inspect cache."""
+    return request.app.state.inspect_cache
 
 
 def get_runner(request: Request) -> DownloadRunner:

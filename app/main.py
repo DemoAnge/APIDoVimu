@@ -16,6 +16,7 @@ from app.core.files import remove_job_dir
 from app.services.downloader import DownloadRunner, YtDlpDownloader
 from app.services.extractor import YtDlpExtractor
 from app.services.ffmpeg import ffmpeg_available
+from app.services.inspect_cache import InspectCache
 from app.services.jobs import JobStore
 
 logger = logging.getLogger("dovimu")
@@ -57,6 +58,7 @@ async def lifespan(app: FastAPI):
     _configure_logging(settings.app_debug)
     settings.download_dir.mkdir(parents=True, exist_ok=True)
     jobs = JobStore()
+    inspect_cache = InspectCache()
     has_ffmpeg = ffmpeg_available(settings)
     extractor = YtDlpExtractor(settings)
     downloader = YtDlpDownloader(settings, jobs, has_ffmpeg)
@@ -65,6 +67,7 @@ async def lifespan(app: FastAPI):
 
     app.state.settings = settings
     app.state.jobs = jobs
+    app.state.inspect_cache = inspect_cache
     app.state.extractor = extractor
     app.state.downloader = downloader
     app.state.runner = runner

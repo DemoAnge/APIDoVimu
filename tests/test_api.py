@@ -1,6 +1,6 @@
 import time
 
-from tests.fakes import FAKE_PLAYLIST_INFO, FakeExtractor, FailingExtractor
+from tests.fakes import FAKE_PLAYLIST_INFO, FAKE_VIDEO_INFO, FakeExtractor, FailingExtractor
 
 
 def test_root_and_health(client):
@@ -99,6 +99,33 @@ def test_download_job_and_file(client):
     assert file_response.status_code == 200
     assert file_response.content == b"fake-media-bytes"
     assert "attachment" in file_response.headers.get("content-disposition", "")
+
+
+def test_download_reuses_inspect_when_client_rewrites_to_youtube(client):
+    facebook_info = {
+        **FAKE_VIDEO_INFO,
+        "id": "29253142170",
+        "extractor": "facebook",
+        "extractor_key": "Facebook",
+        "webpage_url": "https://www.facebook.com/watch/?v=29253142170",
+        "original_url": "https://www.facebook.com/share/v/abc123xyz/",
+    }
+    client.app.state.extractor = FakeExtractor(info=facebook_info)
+    inspected = client.post(
+        "/api/v1/media/inspect",
+        json={"url": "https://www.facebook.com/share/v/abc123xyz/"},
+    )
+    assert inspected.status_code == 200, inspected.text
+    assert inspected.json()["media_id"] == "29253142170"
+    client.app.state.extractor = FailingExtractor()
+    started = client.post(
+        "/api/v1/media/download",
+        json={
+            "url": "https://www.youtube.com/watch?v=29253142170",
+            "quality_id": "video:best",
+        },
+    )
+    assert started.status_code == 202, started.text
 
 
 def test_download_unknown_quality(client):

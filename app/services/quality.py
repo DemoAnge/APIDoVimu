@@ -200,13 +200,15 @@ def video_format_selector(height: int, ffmpeg: bool, fps: int | None = None) -> 
             f"b[height={height}]{fps_filter}/"
             f"bv*[height={height}][vcodec^=avc1]+ba[ext=m4a]/"
             f"bv*[height={height}]+ba/"
-            f"b[height={height}]"
+            f"b[height={height}]/"
+            "bv*+ba/b"
         )
     return (
         f"b[height={height}]{fps_filter}[ext=mp4]/"
         f"b[height={height}]{fps_filter}/"
         f"b[height={height}][ext=mp4]/"
-        f"b[height={height}]"
+        f"b[height={height}]/"
+        "b"
     )
 
 

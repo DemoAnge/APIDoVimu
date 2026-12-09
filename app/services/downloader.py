@@ -10,7 +10,9 @@ import yt_dlp
 
 from app.config import Settings
 from app.core.exceptions import CancelledByUser, DownloadFailedError, MediaTooLargeError
+from app.core.urls import candidate_media_urls
 from app.models.schemas import JobStatus
+from app.services.extractor import extraction_message
 from app.services.jobs import Job, JobStore
 from app.services.lyrics import enrich_lyrics
 from app.services.quality import MEDIA_EXTS, build_ydl_plan, mime_for_path, parse_quality_id
@@ -110,7 +112,6 @@ class YtDlpDownloader:
                 "noplaylist": True,
                 "format_sort": ["res", "fps", "vcodec:h264", "acodec:aac", "br"],
                 "logger": _CaptionLogger(),
-                "extractor_args": {"youtube": {"skip": ["translated_subs"]}},
             }
         )
         ffmpeg = bool(opts.get("ffmpeg_location")) or self._ffmpeg
@@ -127,24 +128,33 @@ class YtDlpDownloader:
             opts["postprocessors"] = extras
 
         info: dict = {}
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(job.url, download=True) or {}
-        except CancelledByUser:
-            raise
-        except MediaTooLargeError:
-            raise
-        except yt_dlp.utils.DownloadError as exc:
-            if is_skippable_caption_error(exc) and _pick_output_file(dest_dir) is not None:
-                logger.info("subtítulos omitidos, se conserva el archivo job=%s", job.id)
-            elif _pick_output_file(dest_dir) is None:
-                logger.warning("download failed job=%s", job.id)
-                raise DownloadFailedError("No se pudo descargar este medio.") from exc
-            else:
-                logger.warning("yt-dlp falló en postproceso, se conserva el archivo job=%s", job.id)
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("download crashed job=%s", job.id)
-            raise DownloadFailedError("Error inesperado durante la descarga.") from exc
+        last_error: BaseException | None = None
+        for url in candidate_media_urls(job.url):
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(url, download=True) or {}
+                last_error = None
+                break
+            except CancelledByUser:
+                raise
+            except MediaTooLargeError:
+                raise
+            except yt_dlp.utils.DownloadError as exc:
+                if is_skippable_caption_error(exc) and _pick_output_file(dest_dir) is not None:
+                    logger.info("subtítulos omitidos, se conserva el archivo job=%s", job.id)
+                    last_error = None
+                    break
+                if _pick_output_file(dest_dir) is not None:
+                    logger.warning("yt-dlp falló en postproceso, se conserva el archivo job=%s", job.id)
+                    last_error = None
+                    break
+                last_error = exc
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("download crashed job=%s", job.id)
+                last_error = exc
+        if last_error is not None:
+            logger.warning("download failed job=%s", job.id)
+            raise DownloadFailedError(extraction_message(last_error, job.url)) from last_error
 
         path = _pick_output_file(dest_dir)
         if path is None:

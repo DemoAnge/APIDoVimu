@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import ipaddress
-from urllib.parse import urlparse
+import re
+from urllib.parse import parse_qs, urlparse
 
 from app.core.exceptions import InvalidUrlError
 
@@ -70,3 +71,52 @@ def validate_media_url(raw: str) -> str:
 def hostname_of(url: str) -> str:
     """Return the lowercase hostname of a URL, or an empty string."""
     return (urlparse(url).hostname or "").lower()
+
+
+_YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_YOUTUBE_PATH_KINDS = {"shorts", "embed", "live", "v", "clip"}
+
+
+def _is_youtube_host(host: str) -> bool:
+    """True for youtube.com, youtu.be, and youtube-nocookie hosts."""
+    host = host.lower().removeprefix("www.")
+    return (
+        host == "youtu.be"
+        or host == "youtube.com"
+        or host.endswith(".youtube.com")
+        or host == "youtube-nocookie.com"
+        or host.endswith(".youtube-nocookie.com")
+    )
+
+
+def youtube_video_id(url: str) -> str | None:
+    """Return the 11-character YouTube id when the URL is actually YouTube."""
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").lower()
+    if not _is_youtube_host(host):
+        return None
+    if host.removeprefix("www.") == "youtu.be":
+        ident = (parsed.path or "/").strip("/").split("/", 1)[0]
+        return ident if _YOUTUBE_ID.fullmatch(ident) else None
+    query_id = (parse_qs(parsed.query).get("v") or [None])[0]
+    if query_id and _YOUTUBE_ID.fullmatch(query_id):
+        return query_id
+    parts = [part for part in parsed.path.split("/") if part]
+    if len(parts) >= 2 and parts[0].lower() in _YOUTUBE_PATH_KINDS:
+        ident = parts[1][:11]
+        return ident if _YOUTUBE_ID.fullmatch(ident) else None
+    return None
+
+
+def candidate_media_urls(url: str) -> list[str]:
+    """URLs to try, including Facebook when a YouTube id is only digits."""
+    ordered = [url]
+    ident = youtube_video_id(url)
+    if ident and ident.isdigit():
+        for alt in (
+            f"https://www.facebook.com/watch/?v={ident}",
+            f"https://www.facebook.com/reel/{ident}",
+        ):
+            if alt not in ordered:
+                ordered.append(alt)
+    return ordered
