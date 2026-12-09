@@ -39,6 +39,7 @@ def _entry_url(entry: dict) -> str | None:
 
 
 def playlist_entries(info: dict, limit: int = 100) -> list[PlaylistEntry]:
+    """Flatten playlist entries for the inspect response."""
     raw_entries = info.get("entries") or []
     items: list[PlaylistEntry] = []
     for entry in raw_entries:
@@ -62,6 +63,7 @@ def playlist_entries(info: dict, limit: int = 100) -> list[PlaylistEntry]:
 
 
 def normalize_media(info: dict, ffmpeg_available: bool) -> InspectResponse:
+    """Turn yt-dlp info into the inspect API response."""
     is_playlist = info.get("_type") in {"playlist", "multi_video"}
     duration = _duration(info)
     video: list = []
@@ -100,6 +102,7 @@ def normalize_media(info: dict, ffmpeg_available: bool) -> InspectResponse:
 
 
 def normalize_search(info: dict, query: str) -> list[SearchResult]:
+    """Turn yt-dlp search output into API search results."""
     entries = info.get("entries") or []
     results: list[SearchResult] = []
     for entry in entries:

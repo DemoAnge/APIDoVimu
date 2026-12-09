@@ -1,4 +1,5 @@
 def pretty_size(num_bytes: int | None) -> str | None:
+    """Format a byte count as a short human-readable size."""
     if num_bytes is None or num_bytes < 0:
         return None
     size = float(num_bytes)
@@ -12,6 +13,7 @@ def pretty_size(num_bytes: int | None) -> str | None:
 
 
 def pretty_duration(seconds: int | float | None) -> str | None:
+    """Format seconds as m:ss or h:mm:ss."""
     if seconds is None:
         return None
     try:

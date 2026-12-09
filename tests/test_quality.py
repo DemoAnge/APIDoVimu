@@ -16,6 +16,9 @@ def test_pretty_duration_and_size():
 def test_parse_quality_id():
     video = parse_quality_id("video:720")
     assert video.kind == "video" and video.height == 720
+    original_video = parse_quality_id("video:best")
+    assert original_video.kind == "video" and original_video.codec == "original"
+    assert parse_quality_id("video:original").codec == "original"
     audio = parse_quality_id("audio:mp3:192")
     assert audio.codec == "mp3" and audio.abr == 192
     original = parse_quality_id("audio:best")
@@ -27,7 +30,10 @@ def test_parse_quality_id():
 def test_video_qualities_without_ffmpeg_only_progressive():
     video, audio = build_qualities(FAKE_VIDEO_INFO["formats"], ffmpeg=False, duration=213)
     ids = [item.id for item in video]
-    assert ids == ["video:360"]
+    assert ids == ["video:best"]
+    assert video[0].recommended is True
+    assert video[0].width == 640
+    assert video[0].height == 360
     assert "audio:best" in [item.id for item in audio]
     assert not any(item.id.startswith("audio:mp3") for item in audio)
 
@@ -35,9 +41,12 @@ def test_video_qualities_without_ffmpeg_only_progressive():
 def test_video_qualities_with_ffmpeg_include_dash_and_mp3():
     video, audio = build_qualities(FAKE_VIDEO_INFO["formats"], ffmpeg=True, duration=213)
     ids = [item.id for item in video]
-    assert ids == ["video:1080", "video:720", "video:360"]
-    assert video[0].label == "1080p Full HD"
+    assert ids == ["video:best", "video:720", "video:360"]
+    assert video[0].id == "video:best"
+    assert video[0].label == "Original (1920×1080)"
     assert video[0].recommended is True
+    assert video[0].width == 1920
+    assert video[0].height == 1080
     assert video[1].label == "720p HD"
     assert {item.id for item in audio} >= {"audio:best", "audio:mp3:128", "audio:mp3:192", "audio:mp3:320"}
     mp3 = next(item for item in audio if item.id == "audio:mp3:192")
@@ -60,15 +69,21 @@ def test_sixty_fps_is_separate_option():
     ]
     video, _ = build_qualities(formats, ffmpeg=True)
     ids = [item.id for item in video]
-    assert "video:1080:60" in ids
+    assert ids[0] == "video:best"
+    assert video[0].fps == 60
     assert "video:1080:30" in ids
-    sixty = next(item for item in video if item.id == "video:1080:60")
-    assert "60fps" in sixty.label
+    thirty = next(item for item in video if item.id == "video:1080:30")
+    assert thirty.recommended is False
 
 
 def test_ydl_plan_mp3_requires_ffmpeg():
+    original, _, merge = build_ydl_plan("video:best", ffmpeg=True)
+    assert "height=" not in original
+    assert "bv*" in original
+    assert merge == "mp4"
     selector, post, merge = build_ydl_plan("video:720", ffmpeg=True)
     assert "height=720" in selector
+    assert "height<=" not in selector
     assert "vcodec^=avc1" in selector
     assert merge == "mp4"
     hi_fps, _, _ = build_ydl_plan("video:1080:60", ffmpeg=True)

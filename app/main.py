@@ -2,45 +2,59 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shutil
+import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 
 from app import __version__
-from app.api.routes import health, jobs, media, search
-from app.config import get_settings
-from app.core.exceptions import AppError
+from app.api.errors import register_exception_handlers
+from app.api.router import register_routes
+from app.config import Settings, get_settings
+from app.core.files import remove_job_dir
 from app.services.downloader import DownloadRunner, YtDlpDownloader
 from app.services.extractor import YtDlpExtractor
 from app.services.ffmpeg import ffmpeg_available
 from app.services.jobs import JobStore
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s %(message)s",
-)
 logger = logging.getLogger("dovimu")
 
 
+def _configure_logging(debug: bool) -> None:
+    """Configure root logging once at process start."""
+    logging.basicConfig(
+        level=logging.DEBUG if debug else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s [%(threadName)s] %(message)s",
+        force=True,
+    )
+
+
 async def _cleanup_loop(app: FastAPI) -> None:
-    settings = app.state.settings
+    """Drop expired terminal jobs and stuck active jobs, then delete their files."""
+    settings: Settings = app.state.settings
     jobs: JobStore = app.state.jobs
-    while True:
-        await asyncio.sleep(60)
-        for job in jobs.expired(settings.job_ttl_seconds):
-            dest = settings.download_dir / job.id
-            if dest.exists():
-                shutil.rmtree(dest, ignore_errors=True)
-            jobs.pop(job.id)
-            logger.info("expired job removed id=%s", job.id)
+    try:
+        while True:
+            await asyncio.sleep(60)
+            doomed = jobs.expired(settings.job_ttl_seconds) + jobs.stuck(settings.job_max_runtime_seconds)
+            seen: set[str] = set()
+            for job in doomed:
+                if job.id in seen:
+                    continue
+                seen.add(job.id)
+                remove_job_dir(settings, job.id)
+                jobs.pop(job.id)
+                logger.info("reaped job id=%s status=%s", job.id, job.status)
+    except asyncio.CancelledError:
+        return
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Create shared services on startup and stop background tasks on shutdown."""
     settings = get_settings()
+    _configure_logging(settings.app_debug)
     settings.download_dir.mkdir(parents=True, exist_ok=True)
     jobs = JobStore()
     has_ffmpeg = ffmpeg_available(settings)
@@ -55,7 +69,7 @@ async def lifespan(app: FastAPI):
     app.state.downloader = downloader
     app.state.runner = runner
     app.state.ffmpeg_available = has_ffmpeg
-    app.state.cleanup_task = asyncio.create_task(_cleanup_loop(app))
+    app.state.cleanup_task = asyncio.create_task(_cleanup_loop(app), name="job-reaper")
 
     if not has_ffmpeg:
         logger.warning(
@@ -67,45 +81,49 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         app.state.cleanup_task.cancel()
-        for task in list(runner.tasks):
-            task.cancel()
+        await asyncio.gather(app.state.cleanup_task, return_exceptions=True)
+        await runner.shutdown()
 
 
-app = FastAPI(
-    title="DoVimu API",
-    description="API para inspeccionar y descargar video o audio desde un enlace, con varias calidades.",
-    version=__version__,
-    lifespan=lifespan,
-)
-
-settings = get_settings()
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins,
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-app.include_router(health.router)
-app.include_router(media.router)
-app.include_router(jobs.router)
-app.include_router(search.router)
-
-
-@app.get("/")
-def root() -> dict:
-    return {
-        "name": "DoVimu API",
-        "version": __version__,
-        "docs": "/docs",
-        "health": "/health",
-    }
-
-
-@app.exception_handler(AppError)
-async def handle_app_error(_request: Request, exc: AppError) -> JSONResponse:
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"error": {"code": exc.code, "message": exc.message}},
+def create_app() -> FastAPI:
+    """Build the FastAPI application with CORS, routes, and error handlers."""
+    settings = get_settings()
+    application = FastAPI(
+        title="DoVimu API",
+        description="API para inspeccionar y descargar video o audio desde un enlace, con varias calidades.",
+        version=__version__,
+        lifespan=lifespan,
     )
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    register_routes(application)
+    register_exception_handlers(application)
+
+    @application.middleware("http")
+    async def request_id_middleware(request: Request, call_next):
+        """Echo X-Request-ID or assign a short id to every response."""
+        request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+        request.state.request_id = request_id
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        return response
+
+    @application.get("/")
+    def root() -> dict:
+        """Return API name, version, and discovery links."""
+        return {
+            "name": "DoVimu API",
+            "version": __version__,
+            "docs": "/docs",
+            "health": "/health",
+        }
+
+    return application
+
+
+app = create_app()

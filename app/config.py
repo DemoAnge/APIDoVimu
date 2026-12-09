@@ -17,13 +17,14 @@ class Settings(BaseSettings):
     app_name: str = "DoVimu API"
     app_host: str = "0.0.0.0"
     app_port: int = 8000
-    app_debug: bool = True
+    app_debug: bool = False
 
     api_key: str = ""
 
     download_dir: Path = ROOT_DIR / "storage" / "downloads"
     max_concurrent_downloads: int = 2
     job_ttl_seconds: int = 3600
+    job_max_runtime_seconds: int = 7200
     max_duration_seconds: int = 14400
     max_file_bytes: int = 2 * 1024 * 1024 * 1024
     socket_timeout: int = 30
@@ -37,6 +38,7 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    """Load settings once from the environment and .env."""
     settings = Settings()
     settings.download_dir.mkdir(parents=True, exist_ok=True)
     return settings

@@ -20,5 +20,6 @@ async def search_media(
     limit: int = Query(10, ge=1, le=20),
     extractor: MediaExtractor = Depends(get_extractor),
 ) -> SearchResponse:
+    """Search YouTube and return a compact list of results."""
     info = await asyncio.to_thread(extractor.search, q.strip(), limit)
     return SearchResponse(query=q.strip(), results=normalize_search(info, q.strip()))

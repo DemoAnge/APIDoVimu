@@ -22,9 +22,11 @@ def test_inspect_video(client):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["title"] == "Never Gonna Give You Up"
-    assert body["video"][0]["id"] == "video:1080"
+    assert body["video"][0]["id"] == "video:best"
     assert body["video"][0]["recommended"] is True
-    assert body["video"][0]["label"] == "1080p Full HD"
+    assert body["video"][0]["label"] == "Original (1920×1080)"
+    assert body["video"][0]["width"] == 1920
+    assert body["video"][0]["height"] == 1080
     assert any(item["id"] == "video:720" for item in body["video"])
     assert any(item["id"] == "audio:mp3:192" for item in body["audio"])
 
@@ -36,7 +38,8 @@ def test_inspect_without_ffmpeg_hides_dash_and_mp3(client):
         json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
     )
     body = response.json()
-    assert [item["id"] for item in body["video"]] == ["video:360"]
+    assert [item["id"] for item in body["video"]] == ["video:best"]
+    assert body["video"][0]["height"] == 360
     assert not any(item["id"].startswith("audio:mp3") for item in body["audio"])
 
 
@@ -121,3 +124,61 @@ def test_search(client):
     assert response.status_code == 200
     body = response.json()
     assert body["results"][0]["title"].startswith("Never")
+
+
+def test_validation_error_shape(client):
+    response = client.post("/api/v1/media/inspect", json={})
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"]["code"] == "VALIDATION_ERROR"
+    assert "message" in body["error"]
+
+
+def test_unknown_route_error_shape(client):
+    response = client.get("/nope")
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "NOT_FOUND"
+
+
+def test_api_key_rejected(client):
+    settings = client.app.state.settings
+    previous = settings.api_key
+    settings.api_key = "secret"
+    try:
+        response = client.post(
+            "/api/v1/media/inspect",
+            json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+        )
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "UNAUTHORIZED"
+    finally:
+        settings.api_key = previous
+
+
+def test_health_sets_request_id(client):
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.headers.get("X-Request-ID")
+
+
+def test_cancel_ready_job_deletes_file(client):
+    started = client.post(
+        "/api/v1/media/download",
+        json={
+            "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "quality_id": "video:720",
+        },
+    )
+    job_id = started.json()["job_id"]
+    body = None
+    for _ in range(80):
+        body = client.get(f"/api/v1/jobs/{job_id}").json()
+        if body["status"] in {"ready", "failed"}:
+            break
+        time.sleep(0.05)
+    assert body is not None
+    assert body["status"] == "ready"
+    deleted = client.delete(f"/api/v1/jobs/{job_id}")
+    assert deleted.status_code == 204
+    missing = client.get(f"/api/v1/jobs/{job_id}/file")
+    assert missing.status_code == 409

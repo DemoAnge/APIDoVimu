@@ -29,7 +29,7 @@ class InspectRequest(BaseModel):
 
 
 class QualityOption(BaseModel):
-    id: str = Field(..., examples=["video:720", "audio:mp3:192"])
+    id: str = Field(..., examples=["video:best", "video:720", "audio:mp3:192"])
     kind: str
     label: str
     ext: str
@@ -92,7 +92,7 @@ class InspectResponse(BaseModel):
 
 class DownloadRequest(BaseModel):
     url: str = Field(..., min_length=8, max_length=2048)
-    quality_id: str = Field(..., min_length=3, max_length=64, examples=["video:720", "audio:mp3:192", "audio:best"])
+    quality_id: str = Field(..., min_length=3, max_length=64, examples=["video:best", "video:720", "audio:mp3:192", "audio:best"])
 
 
 class JobCreatedResponse(BaseModel):

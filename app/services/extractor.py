@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Protocol
 
 import yt_dlp
 
 from app.config import Settings
 from app.core.exceptions import ExtractionError
 from app.core.urls import hostname_of
-from app.services.ffmpeg import detect_ffmpeg
+from app.services.ydl import base_ydl_opts
 
 
 class MediaExtractor(Protocol):
@@ -15,33 +15,13 @@ class MediaExtractor(Protocol):
     def search(self, query: str, limit: int = 10) -> dict: ...
 
 
-def _base_opts(settings: Settings) -> dict[str, Any]:
-    opts: dict[str, Any] = {
-        "quiet": True,
-        "no_warnings": True,
-        "noprogress": True,
-        "no_color": True,
-        "skip_download": True,
-        "socket_timeout": settings.socket_timeout,
-        "retries": 2,
-        "extract_flat": False,
-    }
-    ffmpeg = detect_ffmpeg(settings)
-    if ffmpeg:
-        opts["ffmpeg_location"] = str(ffmpeg)
-    if settings.cookies_file:
-        opts["cookiefile"] = settings.cookies_file
-    if settings.proxy:
-        opts["proxy"] = settings.proxy
-    return opts
-
-
 class YtDlpExtractor:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
     def inspect(self, url: str, playlist: bool = False) -> dict:
-        opts = _base_opts(self._settings)
+        """Extract metadata for a media URL without downloading it."""
+        opts = base_ydl_opts(self._settings, skip_download=True)
         opts["noplaylist"] = not playlist
         if playlist:
             opts["extract_flat"] = "in_playlist"
@@ -59,8 +39,9 @@ class YtDlpExtractor:
         return info
 
     def search(self, query: str, limit: int = 10) -> dict:
+        """Search YouTube via yt-dlp ytsearchN:query."""
         limit = max(1, min(limit, 20))
-        opts = _base_opts(self._settings)
+        opts = base_ydl_opts(self._settings, skip_download=True)
         opts["extract_flat"] = True
         opts["noplaylist"] = True
         try:

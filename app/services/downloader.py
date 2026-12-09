@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 from pathlib import Path
 from typing import Protocol
 
@@ -10,13 +11,45 @@ import yt_dlp
 from app.config import Settings
 from app.core.exceptions import CancelledByUser, DownloadFailedError, MediaTooLargeError
 from app.models.schemas import JobStatus
-from app.services.ffmpeg import detect_ffmpeg
 from app.services.jobs import Job, JobStore
 from app.services.lyrics import enrich_lyrics
 from app.services.quality import MEDIA_EXTS, build_ydl_plan, mime_for_path, parse_quality_id
 from app.services.tags import collect_tags, embed_tags, pretty_filename, resolve_cover
+from app.services.ydl import base_ydl_opts
 
 logger = logging.getLogger(__name__)
+
+
+def is_skippable_caption_error(message: object) -> bool:
+    """True when yt-dlp failed only on captions (missing, 429, or download error)."""
+    text = str(message).lower()
+    return "subtitle" in text or "captions" in text
+
+
+class _CaptionLogger:
+    """Keep media logs, and downgrade caption 429/missing errors to info."""
+
+    def debug(self, msg):
+        """Forward yt-dlp debug lines."""
+        logger.debug("%s", msg)
+
+    def info(self, msg):
+        """Keep yt-dlp info off the default log level."""
+        logger.debug("%s", msg)
+
+    def warning(self, msg):
+        """Downgrade caption warnings so a missing VTT is not a failed job."""
+        if is_skippable_caption_error(msg):
+            logger.info("subtítulos omitidos")
+            return
+        logger.warning("%s", msg)
+
+    def error(self, msg):
+        """Log caption failures as info so a 429 does not look like a failed download."""
+        if is_skippable_caption_error(msg):
+            logger.info("subtítulos omitidos")
+            return
+        logger.error("%s", msg)
 
 
 class MediaDownloader(Protocol):
@@ -25,11 +58,13 @@ class MediaDownloader(Protocol):
 
 class YtDlpDownloader:
     def __init__(self, settings: Settings, jobs: JobStore, ffmpeg: bool) -> None:
+        """Bind settings and the job store used by yt-dlp progress hooks."""
         self._settings = settings
         self._jobs = jobs
         self._ffmpeg = ffmpeg
 
     def download(self, job: Job, dest_dir: Path) -> Path:
+        """Download media for a job into dest_dir and embed tags when possible."""
         dest_dir.mkdir(parents=True, exist_ok=True)
         selector, postprocessors, merge_format = build_ydl_plan(job.quality_id, self._ffmpeg)
 
@@ -61,26 +96,24 @@ class YtDlpDownloader:
                     eta_seconds=None,
                 )
 
-        opts: dict = {
-            "quiet": True,
-            "no_warnings": True,
-            "noprogress": True,
-            "no_color": True,
-            "format": selector,
-            "outtmpl": str(dest_dir / "%(title).80s.%(ext)s"),
-            "windowsfilenames": True,
-            "overwrites": True,
-            "retries": 3,
-            "fragment_retries": 3,
-            "concurrent_fragment_downloads": 8,
-            "socket_timeout": self._settings.socket_timeout,
-            "progress_hooks": [hook],
-            "noplaylist": True,
-            "format_sort": ["res", "fps", "vcodec:h264", "acodec:aac", "br"],
-        }
-        ffmpeg = detect_ffmpeg(self._settings)
-        if ffmpeg:
-            opts["ffmpeg_location"] = str(ffmpeg)
+        opts = base_ydl_opts(self._settings)
+        opts.update(
+            {
+                "format": selector,
+                "outtmpl": str(dest_dir / "%(title).80s.%(ext)s"),
+                "windowsfilenames": True,
+                "overwrites": True,
+                "retries": 3,
+                "fragment_retries": 3,
+                "concurrent_fragment_downloads": 8,
+                "progress_hooks": [hook],
+                "noplaylist": True,
+                "format_sort": ["res", "fps", "vcodec:h264", "acodec:aac", "br"],
+                "logger": _CaptionLogger(),
+                "extractor_args": {"youtube": {"skip": ["translated_subs"]}},
+            }
+        )
+        ffmpeg = bool(opts.get("ffmpeg_location")) or self._ffmpeg
         if merge_format:
             opts["merge_output_format"] = merge_format
         extras = list(postprocessors or [])
@@ -90,17 +123,8 @@ class YtDlpDownloader:
             opts["writethumbnail"] = True
             extras.append({"key": "FFmpegThumbnailsConvertor", "format": "jpg"})
             extras.append({"key": "FFmpegMetadata", "add_metadata": True})
-        if is_audio:
-            opts["writesubtitles"] = True
-            opts["writeautomaticsub"] = True
-            opts["subtitleslangs"] = ["es", "es.*", "en", "en.*"]
-            opts["subtitlesformat"] = "vtt/srt/best"
         if extras:
             opts["postprocessors"] = extras
-        if self._settings.cookies_file:
-            opts["cookiefile"] = self._settings.cookies_file
-        if self._settings.proxy:
-            opts["proxy"] = self._settings.proxy
 
         info: dict = {}
         try:
@@ -111,10 +135,13 @@ class YtDlpDownloader:
         except MediaTooLargeError:
             raise
         except yt_dlp.utils.DownloadError as exc:
-            if _pick_output_file(dest_dir) is None:
+            if is_skippable_caption_error(exc) and _pick_output_file(dest_dir) is not None:
+                logger.info("subtítulos omitidos, se conserva el archivo job=%s", job.id)
+            elif _pick_output_file(dest_dir) is None:
                 logger.warning("download failed job=%s", job.id)
                 raise DownloadFailedError("No se pudo descargar este medio.") from exc
-            logger.warning("yt-dlp falló en postproceso, se conserva el archivo job=%s", job.id)
+            else:
+                logger.warning("yt-dlp falló en postproceso, se conserva el archivo job=%s", job.id)
         except Exception as exc:  # noqa: BLE001
             logger.exception("download crashed job=%s", job.id)
             raise DownloadFailedError("Error inesperado durante la descarga.") from exc
@@ -158,6 +185,7 @@ class YtDlpDownloader:
 
 
 def _pick_output_file(dest_dir: Path) -> Path | None:
+    """Pick the largest finished media file in the job directory."""
     files = [
         path
         for path in dest_dir.iterdir()
@@ -169,6 +197,7 @@ def _pick_output_file(dest_dir: Path) -> Path | None:
 
 
 def _rename_pretty(path: Path, tags) -> Path:
+    """Rename the file to a sanitized Artist - Title name."""
     target = path.with_name(pretty_filename(tags, path.suffix))
     if target == path:
         return path
@@ -189,6 +218,7 @@ class DownloadRunner:
         downloader: MediaDownloader,
         semaphore: asyncio.Semaphore,
     ) -> None:
+        """Hold the download worker pool and in-flight asyncio tasks."""
         self._settings = settings
         self._jobs = jobs
         self._downloader = downloader
@@ -196,46 +226,65 @@ class DownloadRunner:
         self.tasks: set[asyncio.Task] = set()
 
     def spawn(self, job: Job) -> None:
+        """Start a background task for this job."""
         task = asyncio.create_task(self._run(job), name=f"download-{job.id}")
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
+    async def shutdown(self) -> None:
+        """Cancel in-flight download tasks and wait for them to stop."""
+        pending = list(self.tasks)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    def _cleanup_dir(self, dest_dir: Path) -> None:
+        """Delete a job directory after cancel or failure."""
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir, ignore_errors=True)
+
+    def _fail(self, job_id: str, dest_dir: Path, error: str) -> None:
+        """Mark a job failed and remove its files."""
+        self._cleanup_dir(dest_dir)
+        self._jobs.update(job_id, status=JobStatus.failed, error=error, progress=0)
+
     async def _run(self, job: Job) -> None:
+        """Download under the concurrency semaphore and update job status."""
         dest_dir = self._settings.download_dir / job.id
         async with self._semaphore:
             current = self._jobs.get(job.id)
             if current is None or current.cancelled:
                 self._jobs.update(job.id, status=JobStatus.cancelled)
+                self._cleanup_dir(dest_dir)
                 return
             self._jobs.update(job.id, status=JobStatus.downloading)
             try:
                 path = await asyncio.to_thread(self._downloader.download, job, dest_dir)
             except CancelledByUser:
                 self._jobs.update(job.id, status=JobStatus.cancelled, error="Cancelado")
+                self._cleanup_dir(dest_dir)
                 return
             except MediaTooLargeError as exc:
-                self._jobs.update(job.id, status=JobStatus.failed, error=exc.message, progress=0)
+                self._fail(job.id, dest_dir, exc.message)
                 return
             except DownloadFailedError as exc:
-                self._jobs.update(job.id, status=JobStatus.failed, error=exc.message, progress=0)
+                self._fail(job.id, dest_dir, exc.message)
                 return
             except Exception:  # noqa: BLE001
                 logger.exception("job failed id=%s", job.id)
-                self._jobs.update(
-                    job.id,
-                    status=JobStatus.failed,
-                    error="Error inesperado durante la descarga.",
-                    progress=0,
-                )
+                self._fail(job.id, dest_dir, "Error inesperado durante la descarga.")
+                return
+
+            current = self._jobs.get(job.id)
+            if current is None or current.cancelled:
+                self._jobs.update(job.id, status=JobStatus.cancelled, error="Cancelado")
+                self._cleanup_dir(dest_dir)
                 return
 
             size = path.stat().st_size if path.exists() else None
             if size and size > self._settings.max_file_bytes:
-                self._jobs.update(
-                    job.id,
-                    status=JobStatus.failed,
-                    error="El archivo supera el tamaño máximo permitido.",
-                )
+                self._fail(job.id, dest_dir, "El archivo supera el tamaño máximo permitido.")
                 return
             self._jobs.update(
                 job.id,

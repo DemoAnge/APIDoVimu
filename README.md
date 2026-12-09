@@ -96,7 +96,7 @@ Errores:
 { "error": { "code": "INVALID_URL", "message": "..." } }
 ```
 
-Códigos: `INVALID_URL`, `EXTRACTION_FAILED`, `UNSUPPORTED_MEDIA`, `QUALITY_NOT_AVAILABLE`, `FFMPEG_REQUIRED`, `DOWNLOAD_FAILED`, `JOB_NOT_FOUND`, `JOB_NOT_READY`, `MEDIA_TOO_LARGE`.
+Códigos: `INVALID_URL`, `EXTRACTION_FAILED`, `UNSUPPORTED_MEDIA`, `QUALITY_NOT_AVAILABLE`, `FFMPEG_REQUIRED`, `DOWNLOAD_FAILED`, `JOB_NOT_FOUND`, `JOB_NOT_READY`, `MEDIA_TOO_LARGE`, `UNAUTHORIZED`, `VALIDATION_ERROR`, `NOT_FOUND`, `INTERNAL_ERROR`.
 
 ## Conexión con DoVimu (Android)
 
@@ -122,8 +122,8 @@ Los tests no llaman a internet: yt-dlp está sustituido por fakes.
 
 ```
 app/
-  api/routes/     health, media, jobs, search
-  core/           errores, validación de URL
+  api/            rutas, dependencias y envelope de errores
+  core/           URL/SSRF, HTTP, archivos de job
   models/         contratos Pydantic (OpenAPI)
-  services/       yt-dlp, calidades, jobs
+  services/       yt-dlp, calidades, jobs, tags, letras, portada
 ```

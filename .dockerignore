@@ -1,9 +1,13 @@
 .venv
 venv
 .git
+.grok
 .pytest_cache
+.mypy_cache
+.ruff_cache
 __pycache__
-storage/downloads
+*.pyc
+storage
 tests
-*.md
 .env
+*.md

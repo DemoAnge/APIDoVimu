@@ -3,12 +3,18 @@ class AppError(Exception):
     code = "APP_ERROR"
 
     def __init__(self, message: str, status_code: int | None = None, code: str | None = None):
+        """Store a client-facing message and optional HTTP status override."""
         super().__init__(message)
         self.message = message
         if status_code is not None:
             self.status_code = status_code
         if code is not None:
             self.code = code
+
+
+class UnauthorizedError(AppError):
+    code = "UNAUTHORIZED"
+    status_code = 401
 
 
 class InvalidUrlError(AppError):
@@ -58,3 +64,7 @@ class MediaTooLargeError(AppError):
 
 class CancelledByUser(Exception):
     """Raised from a yt-dlp progress hook when the job is cancelled."""
+
+
+class RateLimitedError(Exception):
+    """The remote host returned HTTP 429. Callers should skip remaining fetches."""

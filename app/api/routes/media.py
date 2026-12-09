@@ -3,8 +3,8 @@ import asyncio
 from fastapi import APIRouter, Depends
 
 from app.api.deps import (
-    ffmpeg_available,
     get_extractor,
+    get_ffmpeg_available,
     get_jobs,
     get_runner,
     get_settings,
@@ -37,8 +37,9 @@ router = APIRouter(
 async def inspect_media(
     payload: InspectRequest,
     extractor: MediaExtractor = Depends(get_extractor),
-    ffmpeg: bool = Depends(ffmpeg_available),
+    ffmpeg: bool = Depends(get_ffmpeg_available),
 ) -> InspectResponse:
+    """Return metadata and downloadable qualities for a media URL."""
     url = validate_media_url(payload.url)
     info = await asyncio.to_thread(extractor.inspect, url, payload.playlist)
     result = normalize_media(info, ffmpeg)
@@ -56,9 +57,10 @@ async def start_download(
     extractor: MediaExtractor = Depends(get_extractor),
     jobs: JobStore = Depends(get_jobs),
     runner: DownloadRunner = Depends(get_runner),
-    ffmpeg: bool = Depends(ffmpeg_available),
+    ffmpeg: bool = Depends(get_ffmpeg_available),
     settings: Settings = Depends(get_settings),
 ) -> JobCreatedResponse:
+    """Queue a download for a previously inspected quality_id."""
     url = validate_media_url(payload.url)
     parse_quality_id(payload.quality_id)
     info = await asyncio.to_thread(extractor.inspect, url, False)

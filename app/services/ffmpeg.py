@@ -30,6 +30,7 @@ def _from_imageio() -> str | None:
 
 
 def detect_ffmpeg(settings: Settings | None = None) -> str | None:
+    """Return the FFmpeg executable path, or None if it is not installed."""
     if settings and settings.ffmpeg_location:
         path = Path(settings.ffmpeg_location)
         if path.is_file():
@@ -48,4 +49,5 @@ def detect_ffmpeg(settings: Settings | None = None) -> str | None:
 
 
 def ffmpeg_available(settings: Settings | None = None) -> bool:
+    """Whether FFmpeg can be invoked on this machine."""
     return detect_ffmpeg(settings) is not None

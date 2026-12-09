@@ -9,6 +9,7 @@ router = APIRouter(tags=["health"])
 @router.get("/health", response_model=HealthResponse)
 @router.get("/api/v1/health", response_model=HealthResponse)
 def health(request: Request) -> HealthResponse:
+    """Return process health, version, and FFmpeg availability."""
     settings = request.app.state.settings
     return HealthResponse(
         status="ok",

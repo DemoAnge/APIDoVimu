@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -11,6 +9,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from app.api.deps import get_jobs, get_settings, verify_api_key
 from app.config import Settings
 from app.core.exceptions import JobNotFoundError, JobNotReadyError
+from app.core.files import confined_file, parse_job_id, remove_job_dir
 from app.models.schemas import JobResponse, JobStatus
 from app.services.jobs import JobStore
 
@@ -23,12 +22,14 @@ router = APIRouter(
 
 @router.get("", response_model=list[JobResponse])
 def list_jobs(jobs: JobStore = Depends(get_jobs)) -> list[JobResponse]:
+    """List recent download jobs, newest first."""
     return [job.to_response() for job in jobs.list_recent()]
 
 
 @router.get("/{job_id}", response_model=JobResponse)
 def get_job(job_id: str, jobs: JobStore = Depends(get_jobs)) -> JobResponse:
-    job = jobs.get(job_id)
+    """Return the current status of a download job."""
+    job = jobs.get(parse_job_id(job_id))
     if job is None:
         raise JobNotFoundError("No existe esa descarga.")
     return job.to_response()
@@ -36,6 +37,8 @@ def get_job(job_id: str, jobs: JobStore = Depends(get_jobs)) -> JobResponse:
 
 @router.get("/{job_id}/events")
 async def job_events(job_id: str, request: Request, jobs: JobStore = Depends(get_jobs)):
+    """Stream job status as Server-Sent Events until the job finishes."""
+    job_id = parse_job_id(job_id)
     if jobs.get(job_id) is None:
         raise JobNotFoundError("No existe esa descarga.")
 
@@ -57,15 +60,19 @@ async def job_events(job_id: str, request: Request, jobs: JobStore = Depends(get
 
 
 @router.get("/{job_id}/file")
-def download_file(job_id: str, jobs: JobStore = Depends(get_jobs)) -> FileResponse:
+def download_file(
+    job_id: str,
+    jobs: JobStore = Depends(get_jobs),
+    settings: Settings = Depends(get_settings),
+) -> FileResponse:
+    """Send the finished file if the job is ready."""
+    job_id = parse_job_id(job_id)
     job = jobs.get(job_id)
     if job is None:
         raise JobNotFoundError("No existe esa descarga.")
     if job.status != JobStatus.ready or job.filepath is None:
         raise JobNotReadyError("La descarga todavía no está lista.")
-    path = Path(job.filepath)
-    if not path.is_file():
-        raise JobNotReadyError("El archivo ya no está disponible.")
+    path = confined_file(settings, job_id, job.filepath)
     return FileResponse(
         path=path,
         filename=job.filename or path.name,
@@ -80,12 +87,12 @@ def cancel_job(
     jobs: JobStore = Depends(get_jobs),
     settings: Settings = Depends(get_settings),
 ) -> None:
+    """Cancel a job and delete its files when they are no longer in use."""
+    job_id = parse_job_id(job_id)
     job = jobs.get(job_id)
     if job is None:
         raise JobNotFoundError("No existe esa descarga.")
+    in_progress = job.status in {JobStatus.downloading, JobStatus.processing}
     jobs.cancel(job_id)
-    if job.status in {JobStatus.queued, JobStatus.ready, JobStatus.failed, JobStatus.cancelled}:
-        jobs.update(job_id, status=JobStatus.cancelled)
-        dest = settings.download_dir / job_id
-        if dest.exists():
-            shutil.rmtree(dest, ignore_errors=True)
+    if not in_progress:
+        remove_job_dir(settings, job_id)

@@ -4,18 +4,15 @@ import json
 import logging
 import re
 from pathlib import Path
-from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+
+from app.core.exceptions import RateLimitedError
+from app.core.http import DEFAULT_UA, fetch_json, fetch_text
 
 logger = logging.getLogger(__name__)
 
 _MAX_LYRICS = 50_000
 _SUB_EXTS = {".lrc", ".vtt", ".srt"}
-_BROWSER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
 _LRCLIB_UA = "DoVimu/1.0 (personal music library)"
 _HEADER = re.compile(
     r"(?im)^\s*(?:letra(?:s)?(?:\s+de(?:l| la)?(?:\s+tema|\s+canci[oó]n)?)?|lyrics)\s*:?\s*$"
@@ -41,6 +38,7 @@ _LANG_RANK = {
 
 
 def lyrics_from_info_fields(info: dict) -> str | None:
+    """Read lyrics from yt-dlp fields or a description that starts with a lyrics header."""
     explicit = _clean(_as_text(info.get("lyrics") or info.get("track_lyrics")), require_structure=False)
     if explicit:
         return explicit
@@ -58,6 +56,7 @@ def enrich_lyrics(
     duration: int | None = None,
     catalog: bool = False,
 ) -> str | None:
+    """Fill missing lyrics from info, sidecar files, captions, or the public catalog."""
     text = _clean(existing, require_structure=False)
     if text:
         return text
@@ -67,12 +66,15 @@ def enrich_lyrics(
     text = lyrics_from_sidecars(dest_dir)
     if text:
         return text
-    text = lyrics_from_subtitle_map(info.get("subtitles") or {})
-    if text:
-        return text
-    text = lyrics_from_subtitle_map(info.get("automatic_captions") or {})
-    if text:
-        return text
+    try:
+        text = lyrics_from_subtitle_map(info.get("subtitles") or {})
+        if text:
+            return text
+        text = lyrics_from_subtitle_map(info.get("automatic_captions") or {})
+        if text:
+            return text
+    except RateLimitedError:
+        logger.info("subtítulos omitidos por rate limit")
     if catalog:
         text = fetch_catalog_lyrics(title=title, artist=artist, album=album, duration=duration)
         if text:
@@ -81,6 +83,7 @@ def enrich_lyrics(
 
 
 def lyrics_from_sidecars(dest_dir: Path) -> str | None:
+    """Parse lyrics from subtitle files written next to the download."""
     if not dest_dir.is_dir():
         return None
     files = [
@@ -101,6 +104,7 @@ def lyrics_from_sidecars(dest_dir: Path) -> str | None:
 
 
 def lyrics_from_subtitle_map(mapping) -> str | None:
+    """Pick Spanish or English captions from a yt-dlp subtitle map."""
     if not isinstance(mapping, dict) or not mapping:
         return None
     for lang, _rank in sorted(_LANG_RANK.items(), key=lambda item: item[1]):
@@ -120,6 +124,7 @@ def lyrics_from_subtitle_map(mapping) -> str | None:
 
 
 def parse_subtitle_text(raw: str, suffix: str) -> str | None:
+    """Convert VTT, SRT, LRC or json3 caption text into cleaned lyrics."""
     suffix = suffix.lower()
     if suffix == ".lrc":
         parsed = raw
@@ -133,6 +138,7 @@ def parse_subtitle_text(raw: str, suffix: str) -> str | None:
 
 
 def vtt_to_lrc(raw: str) -> str | None:
+    """Convert WebVTT cues into LRC lines."""
     lines: list[str] = []
     last = None
     stamp = None
@@ -164,6 +170,7 @@ def vtt_to_lrc(raw: str) -> str | None:
 
 
 def json3_to_lrc(raw: str) -> str | None:
+    """Convert YouTube json3 caption events into LRC lines."""
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
@@ -190,6 +197,7 @@ def fetch_catalog_lyrics(
     album: str | None = None,
     duration: int | None = None,
 ) -> str | None:
+    """Look up synced or plain lyrics in the public lrclib catalog."""
     if not title or not artist:
         return None
     params = {"track_name": title, "artist_name": artist}
@@ -198,17 +206,11 @@ def fetch_catalog_lyrics(
     if duration:
         params["duration"] = int(duration)
     url = "https://lrclib.net/api/get?" + urlencode(params)
-    try:
-        req = Request(url, headers={"User-Agent": _LRCLIB_UA, "Accept": "application/json"})
-        with urlopen(req, timeout=12) as response:
-            payload = json.loads(response.read().decode("utf-8", errors="replace"))
-    except HTTPError as exc:
-        if exc.code != 404:
-            logger.warning("catálogo de letras no disponible (%s)", exc.code)
-        return None
-    except Exception:
-        logger.warning("no se pudo consultar la letra")
-        return None
+    payload = fetch_json(
+        url,
+        timeout=12,
+        headers={"User-Agent": _LRCLIB_UA, "Accept": "application/json"},
+    )
     if not isinstance(payload, dict):
         return None
     return _clean(payload.get("syncedLyrics") or payload.get("plainLyrics"), require_structure=False)
@@ -251,23 +253,18 @@ def _tracks_to_lyrics(tracks) -> str | None:
 
 
 def _download_text(url: str) -> str | None:
-    try:
-        req = Request(
-            url,
-            headers={
-                "User-Agent": _BROWSER_UA,
-                "Accept": "text/vtt,application/json,text/plain,*/*",
-                "Referer": "https://www.youtube.com/",
-            },
-        )
-        with urlopen(req, timeout=15) as response:
-            data = response.read(512_000)
-        if not data:
-            return None
-        return data.decode("utf-8", errors="replace")
-    except Exception:
-        logger.warning("no se pudo bajar la pista de letra")
-        return None
+    """Fetch caption text. A 429 stops further caption requests."""
+    return fetch_text(
+        url,
+        timeout=15,
+        max_bytes=512_000,
+        headers={
+            "User-Agent": DEFAULT_UA,
+            "Accept": "text/vtt,application/json,text/plain,*/*",
+            "Referer": "https://www.youtube.com/",
+        },
+        stop_on_429=True,
+    )
 
 
 def _sidecar_rank(path: Path) -> tuple:
